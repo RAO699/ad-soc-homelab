@@ -1,0 +1,55 @@
+<!--
+  rg1_sysmon_visibility.xml — видимость телеметрии Sysmon (level 3).
+
+  Шесть правил-«глаз»: делают активность видимой в дашборде, но тревоги не поднимают.
+  Их же используют как родителей правила-детекты (100001/100004/100005 → 100201,
+  100007 → 100203, 100006 → 100205-ветка и т.д.).
+
+  Развёртывание: скопировать в /var/ossec/etc/rules/.
+  После правок: /var/ossec/bin/wazuh-analysisd -t && systemctl restart wazuh-manager
+-->
+<group name="windows,sysmon,visibility,">
+
+<!-- ================================ -->
+<!-- АКТИВАЦИЯ ОТОБРАЖЕНИЯ СОБЫТИЙ SYSMON -->
+<!-- ================================ -->
+
+  <!-- Sysmon ID 1: Создание процесса -->
+  <rule id="100201" level="3">
+    <if_sid>61603</if_sid>
+    <description>Sysmon (ID 1): Запущен процесс $(win.eventdata.image)</description>
+  </rule>
+
+  <!-- Sysmon ID 2: Изменение времени создания файла (timestomp) -->
+  <rule id="100202" level="3">
+    <if_sid>61604</if_sid>
+    <description>Sysmon (ID 2): Изменено время создания файла $(win.eventdata.targetFilename)</description>
+    <mitre><id>T1070.006</id></mitre>
+  </rule>
+
+  <!-- Sysmon ID 3: Сетевое подключение -->
+  <rule id="100203" level="3">
+    <if_sid>61605</if_sid>
+    <description>Sysmon (ID 3): Процесс $(win.eventdata.image) установил соединение</description>
+    <mitre><id>T1071</id></mitre>
+  </rule>
+
+  <!-- Sysmon ID 11: Создание файла -->
+  <rule id="100204" level="3">
+    <if_sid>61613</if_sid>
+    <description>Sysmon (ID 11): Создан новый файл $(win.eventdata.targetFilename)</description>
+  </rule>
+
+  <!-- Sysmon ID 12, 13, 14: Работа с реестром -->
+  <rule id="100205" level="3">
+    <if_sid>61614,61615,61616</if_sid>
+    <description>Sysmon (ID 12/13/14): Модификация реестра в $(win.eventdata.targetObject)</description>
+  </rule>
+
+  <!-- Sysmon ID 22: DNS-запрос -->
+  <rule id="100206" level="3">
+    <if_sid>61650</if_sid>
+    <description>Sysmon (ID 22): DNS-запрос к домену $(win.eventdata.queryName)</description>
+  </rule>
+
+</group>
