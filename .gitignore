@@ -1,0 +1,42 @@
+# --- Секреты и учётные данные ---
+.env
+.env.local
+*.pfx
+*.p12
+*.key
+*.pem
+*.cer
+*.crt
+*.jks
+*.keystore
+
+# --- Рантайм Wazuh / интеграций ---
+virustotal_cache.json
+*.log
+logs/
+
+# --- Бэкапы ---
+*.bak
+*.backup
+*.old
+*~
+
+# --- Obsidian и редакторы ---
+.obsidian/
+.vscode/
+.idea/
+*.swp
+
+# --- Шум ОС ---
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# --- Python ---
+__pycache__/
+*.pyc
+venv/
+.venv/
+
+# --- Локальное ---
+*.tmp
