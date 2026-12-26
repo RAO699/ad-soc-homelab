@@ -1,0 +1,33 @@
+<!--
+  rg3_windows_correlation.xml
+  Правила КОРРЕЛЯЦИИ: сшивка нескольких событий в один инцидент.
+
+  Статус: проверено живыми событиями на стенде.
+  Загружается после rg1_ и rg2_ (алфавитный порядок в /var/ossec/etc/rules/).
+
+  Механика: if_matched_sid (правило, которое должно совпасть раньше)
+  + timeframe (окно) + same_field (признак общей сущности).
+-->
+<group name="windows,correlation,">
+
+  <!-- 100101 | Брутфорс по одной учётной записи: 5 срабатываний 100002 за 60 секунд.
+       same_field по имени пользователя: перебор идёт по одной цели, а не «размазан» по разным. -->
+  <rule id="100101" level="13" frequency="5" timeframe="60">
+    <if_matched_sid>100002</if_matched_sid>
+    <same_field>win.eventdata.targetUserName</same_field>
+    <description>Корреляция: множественные неудачные попытки входа для пользователя $(win.eventdata.targetUserName)</description>
+    <mitre><id>T1110</id></mitre>
+  </rule>
+
+  <!-- 100102 | Цепочка EncodedCommand -> сетевое подключение ТОГО ЖЕ процесса за 30 секунд.
+       processGuid связывает события одного процесса (EID 1 и EID 3).
+       if_sid 100203 гарантирует, что второе событие — сетевое подключение. -->
+  <rule id="100102" level="14" timeframe="30">
+    <if_matched_sid>100004</if_matched_sid>
+    <if_sid>100203</if_sid>
+    <same_field>win.eventdata.processGuid</same_field>
+    <description>Корреляция: выполнение EncodedCommand PowerShell с последующим сетевым подключением</description>
+    <mitre><id>T1059.001</id><id>T1041</id></mitre>
+  </rule>
+
+</group>
