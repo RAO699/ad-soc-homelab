@@ -29,7 +29,7 @@
 
   <!-- Sysmon ID 3: Сетевое подключение -->
   <rule id="100203" level="3">
-    <if_sid>61605</if_sid>
+    <if_sid>61605,92101,92108</if_sid>
     <description>Sysmon (ID 3): Процесс $(win.eventdata.image) установил соединение</description>
     <mitre><id>T1071</id></mitre>
   </rule>
