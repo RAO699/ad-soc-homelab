@@ -1,0 +1,19 @@
+<!-- ШАГ 4 (опционально): превратить вердикт VT в алерт Wazuh.
+     1) в ossec.conf на менеджере — localfile на наш лог;
+     2) правила — в /var/ossec/etc/rules/rg4_virustotal.xml. -->
+
+<localfile>
+  <log_format>json</log_format>
+  <location>/var/ossec/logs/integrations/vt-enrich.log</location>
+</localfile>
+
+<group name="virustotal,">
+  <!-- вердикт "malicious" -> алерт; clean/suspicious сюда НЕ попадают (негативный тест) -->
+  <rule id="100301" level="12">
+    <decoded_as>json</decoded_as>
+    <field name="event">vt_result</field>
+    <field name="verdict">malicious</field>
+    <description>VirusTotal: объект $(observable) (правило $(rule_id)) — вредоносный, $(malicious)/$(total) детектов</description>
+    <mitre><id>T1204.002</id></mitre>
+  </rule>
+</group>

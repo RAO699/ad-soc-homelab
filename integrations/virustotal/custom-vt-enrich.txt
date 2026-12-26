@@ -1,0 +1,9 @@
+#!/bin/sh
+# integratord ищет /var/ossec/integrations/custom-vt-enrich и вызывает его как
+#   custom-vt-enrich <alert_file> <api_key> <hook_url>
+# Обёртка передаёт управление одноимённому .py (как у стоковых slack/virustotal).
+WPYTHON_BIN="/var/ossec/framework/python/bin/python3"
+[ -x "$WPYTHON_BIN" ] || WPYTHON_BIN="/usr/bin/python3"
+
+DIR="$(cd "$(dirname "$0")" && pwd)"
+exec "$WPYTHON_BIN" "$DIR/$(basename "$0").py" "$@"
