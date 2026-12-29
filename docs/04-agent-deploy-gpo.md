@@ -169,7 +169,7 @@
 
     sudo /var/ossec/bin/agent_control -l       # Список зарегистрированных агентов и их статус
 
-В веб-интерфейсе **Wazuh Dashboard** (`https://corp.local`) → раздел **Agents** рабочая станция должна отображаться со статусом **Active**.
+В веб-интерфейсе **Wazuh Dashboard** (`https://wazuh.corp.local`) → раздел **Agents** рабочая станция должна отображаться со статусом **Active**.
 
 ---
 
