@@ -1,235 +1,229 @@
 # Centralized Deployment of Sysmon and Wazuh Agent via GPO
 
-> [!NOTE] Что делаем и зачем
-> Мониторинг бесполезен там, где агента нет. Ставить Sysmon и Wazuh Agent руками на каждую машину — путь в никуда: одна переустановка, и половина парка «слепая». Поэтому оба агента разворачиваются **централизованно через групповые политики**, дистрибутивы при этом лежат в системной папке домена **SYSVOL** — без дополнительных SMB-шар.
+> [!NOTE]
+> **Что делаем и зачем:** мониторинг бесполезен там, где агента нет. Ставить Sysmon и Wazuh Agent руками на каждую машину — путь в никуда: одна переустановка ОС, и половина парка становится «слепой». Поэтому оба агента разворачиваются централизованно через групповые политики, а дистрибутивы хранятся в системной папке домена `SYSVOL` — без создания дополнительных SMB-шар.
 
-Идея в трёх строках:
+**Архитектура доставки в трёх строках:**
 
 | Слой | Где лежит | Чем запускается |
-|---|---|---|
-| Аудит событий (лог) | GPO | `C_Workstations_Audit` |
-| Sysmon | `SYSVOL\...\scripts` | Startup-скрипт политики `C_Workstations_Deploy_Sysmon` |
-| Wazuh Agent | `SYSVOL\...\scripts` | Startup-скрипт политики `C_Workstations_Deploy_Wazuh` |
+| :--- | :--- | :--- |
+| **Аудит событий (лог)** | GPO | `C_Tier2_Workstations_Audit` |
+| **Sysmon** | `SYSVOL\...\scripts` | Startup-скрипт политики `C_Tier2_Workstations_Deploy_Sysmon` |
+| **Wazuh Agent** | `SYSVOL\...\scripts` | Startup-скрипт политики `C_Tier2_Workstations_Deploy_Wazuh` |
 
-Startup-скрипты уровня компьютера исполняются на этапе загрузки **до входа пользователя** и от имени `SYSTEM` (у него права локального администратора) — значит, работают и на машинах, куда ещё никто не логинился.
+> Startup-скрипты уровня компьютера исполняются на этапе загрузки ОС **до входа пользователя** и от имени `NT AUTHORITY\SYSTEM` (имеет права локального администратора) — значит, установка срабатывает даже на машинах, куда ещё ни разу не входил пользователь.
+
+---
+
+## Содержание
+- [1. Предусловие: политика аудита](#1-предусловие-политика-аудита)
+- [2. SYSVOL как точка раздачи](#2-sysvol-как-точка-раздачи)
+- [3. Развёртывание Sysmon](#3-развёртывание-sysmon)
+- [4. Развёртывание Wazuh Agent](#4-развёртывание-wazuh-agent)
+- [5. Централизованный сбор логов (`agent.conf`)](#5-централизованный-сбор-логов-agentconf)
+- [6. Порядок применения и диагностика](#6-порядок-применения-и-диагностика)
+- [7. Ключевые выводы](#7-ключевые-выводы)
 
 ---
 
 ## 1. Предусловие: политика аудита
 
-Без включённого аудита Sysmon и агент будут собирать меньше, чем могли бы. В политике **`C_Workstations_Audit`**:
+Без включённого расширенного аудита Windows телеметрия Sysmon и агента будет неполной. В политике `C_Tier2_Workstations_Audit` (см. [`01-ad-ds-dns.md`](01-ad-ds-dns.md)) должны быть включены:
 
-* `Computer Configuration` → `Policies` → `Windows Settings` → `Security Settings` → `Advanced Audit Policy Configuration` → `Audit Policies` → **Logon/Logoff**: `Success, Failure`.
-* `Computer Configuration` → `Policies` → `Administrative Templates` → `System` → `Audit Process Creation` → **Include command line in process creation events** = `Enabled`.
+1. `Computer Configuration → Policies → Windows Settings → Security Settings → Local Policies → Security Options → Audit: Force audit policy subcategory settings (Windows Vista or later) to override audit policy category settings` = **Enabled**.
+2. `Computer Configuration → Policies → Windows Settings → Security Settings → Advanced Audit Policy Configuration → Logon/Logoff → Audit Logon` = **Success, Failure**.
+3. `Computer Configuration → Policies → Administrative Templates → System → Audit Process Creation → Include command line in process creation events` = **Enabled**.
 
-> [!IMPORTANT] Зачем командная строка
-> Без command line в событиях создания процесса не видно, **что именно** запустил процесс. Это критично для детекта PowerShell-атак, Kerberoasting и lateral movement — командная строка в SIEM становится главным источником контекста.
+> [!IMPORTANT]
+> **Зачем командная строка:** без *command line* в событиях создания процесса (`Event ID 4688`) не видно, с какими аргументами был запущен бинарник. Это критично для детекта PowerShell-атак, Kerberoasting и lateral movement — аргументы командной строки становятся главным источником контекста в SIEM.
 
 ---
 
 ## 2. SYSVOL как точка раздачи
 
-Все артефакты кладём в системную папку скриптов домена на контроллере:
+Все дистрибутивы и скрипты размещаются в системной папке сценариев домена на контроллере `DC01`:
 
-```text
-C:\Windows\SYSVOL\sysvol\corp.local\scripts\
-├── wazuh-agent.msi        # дистрибутив агента
-├── install_wazuh.bat      # установка агента
-├── Sysmon64.exe           # бинарь Sysmon (Sysinternals)
-├── sysmonconfig.xml       # конфигурация Sysmon
-└── deploy_sysmon.bat      # установка/обновление Sysmon
-```
+    C:\Windows\SYSVOL\sysvol\corp.local\scripts\
+    ├── wazuh-agent.msi        # MSI-дистрибутив агента Wazuh
+    ├── install_wazuh.bat      # скрипт тихой установки агента
+    ├── Sysmon64.exe           # исполняемый файл Sysmon (Sysinternals)
+    ├── sysmonconfig.xml       # конфигурация Sysmon
+    └── deploy_sysmon.bat      # скрипт установки и обновления конфига Sysmon
 
-Клиенты видят это по UNC-пути:
+Клиентские машины обращаются к этому каталогу по сетевому UNC-пути:
 
-```text
-\\corp.local\SYSVOL\corp.local\scripts\
-```
+    \\corp.local\SYSVOL\corp.local\scripts\
 
-> [!WARNING] Что можно и нельзя класть в SYSVOL
-> SYSVOL реплицируется между контроллерами через DFS-R и **читается всеми машинами домена** (группа `Authenticated Users`). Это нормально для бинарей и конфигов, но туда **нельзя** класть секреты: API-ключи, пароли, приватные ключи, PFX. Всё, что попало в SYSVOL, считай опубликованным в домене.
+> [!WARNING]
+> **Что можно и нельзя класть в SYSVOL:** папка `SYSVOL` реплицируется между контроллерами домена через DFS-R и доступна на чтение всем машинам и пользователям домена (группа `Authenticated Users`). Это штатный механизм для распространения бинарников и конфигов, но **туда категорически нельзя помещать секреты**: API-ключи, пароли, приватные ключи и `.pfx`-файлы. Всё, что попало в `SYSVOL`, считается публичным внутри домена.
 
 ---
 
 ## 3. Развёртывание Sysmon
 
-### 3.1. Дистрибутив
+### 3.1. Подготовка дистрибутива
+Скачать архив `Sysmon.zip` (Sysinternals), распаковать и скопировать `Sysmon64.exe` в каталог скриптов домена:
 
-Скачать Sysmon (Sysinternals), распаковать и положить `Sysmon64.exe` в папку скриптов:
+    Invoke-WebRequest -Uri "https://download.sysinternals.com/files/Sysmon.zip" -OutFile "$env:TEMP\Sysmon.zip"
+    Expand-Archive "$env:TEMP\Sysmon.zip" -DestinationPath "$env:TEMP\Sysmon" -Force
+    Copy-Item "$env:TEMP\Sysmon\Sysmon64.exe" "C:\Windows\SYSVOL\sysvol\corp.local\scripts\Sysmon64.exe" -Force
 
-```powershell
-Invoke-WebRequest -Uri "https://download.sysinternals.com/files/Sysmon.zip" -OutFile "$env:TEMP\Sysmon.zip"
-Expand-Archive "$env:TEMP\Sysmon.zip" -DestinationPath "$env:TEMP\Sysmon" -Force
-Copy-Item "$env:TEMP\Sysmon\Sysmon64.exe" "C:\Windows\SYSVOL\sysvol\corp.local\scripts\Sysmon64.exe" -Force
-```
+### 3.2. Конфигурация (`sysmonconfig.xml`)
+Используется открытая модульная конфигурация `olafhartong/sysmon-modular` (в нашем стенде — версия **13.34**), сохранённая как `sysmonconfig.xml`. Конфиг адаптирован под задачи стенда: оставлен узкий *include* по критичным событиям и добавлен *exclude*-блок, отсекающий штатный фоновый шум (браузеры, системные апдейтеры, мессенджеры), но сохраняющий видимость сетевых соединений на нестандартные порты (C2-активность).
 
-### 3.2. Конфигурация
-
-Используется открытая конфигурация **olafhartong/sysmon-modular** (в нашем стенде — версия `13.34`), сохранённая как `sysmonconfig.xml`. Это не «дефолт из коробки»: конфиг сознательно ужесточён под наш стенд — узкий include по образам/портам и exclude-блок, который гасит штатный шум (браузеры, апдейтеры, мессенджеры) и при этом **не закрывает слепую зону C2** — соединения тех же процессов на нестандартные порты остаются видимыми.
-
-> [!NOTE] Откуда взялась версия 13.34
-> Изначально стоял `SwiftOnSecurity/sysmon-config`, но у него слишком широкая сеть include/exclude — терялась часть сетевых событий. После тюнинга конфиг заменён на `sysmon-modular` `13.34`. Урок переносится в `docs/wazuh-internals.md`: при «тишине» канала сначала проверяй конфиг Sysmon (событие `EID16 Config state changed` показывает, какая версия реально загружена), а потом уже подозревай правила.
+> [!NOTE]
+> **Откуда взялась версия 13.34:** изначально использовался `SwiftOnSecurity/sysmon-config`, но из-за широких правил исключения терялась часть сетевых событий (`Event ID 3`). После анализа он был заменён на `sysmon-modular 13.34`. Практическое правило: при отсутствии ожидаемых событий в SIEM в первую очередь проверяйте реально загруженную версию конфига на клиенте через событие **Event ID 16** (*Sysmon config state changed*).
 
 ### 3.3. Скрипт `deploy_sysmon.bat`
 
-```bat
-@echo off
-:: SRC - сетевой путь: скрипт может стартовать до маппинга диcков
-set "SRC=\\corp.local\SYSVOL\corp.local\scripts"
+    @echo off
+    :: SRC — сетевой UNC-путь, так как скрипт стартует до маппинга сетевых дисков
+    set "SRC=\\corp.local\SYSVOL\corp.local\scripts"
 
-:: Служба уже есть? Тогда только обновляем конфигурацию.
-sc query Sysmon64 >nul 2>&1
-if errorlevel 1 goto install
+    :: Проверяем, установлена ли служба. Если да — обновляем только конфигурацию.
+    sc query Sysmon64 >nul 2>&1
+    if errorlevel 1 goto install
 
-"%SRC%\Sysmon64.exe" -accepteula -c "%SRC%\sysmonconfig.xml"
-goto end
+    "%SRC%\Sysmon64.exe" -accepteula -c "%SRC%\sysmonconfig.xml"
+    goto end
 
-:install
-:: Первичная установка: создаёт службу и драйвер, сразу с нашей конфигурацией
-"%SRC%\Sysmon64.exe" -accepteula -i "%SRC%\sysmonconfig.xml"
+    :install
+    :: Первичная установка: регистрирует службу и драйвер сразу с нашей конфигурацией
+    "%SRC%\Sysmon64.exe" -accepteula -i "%SRC%\sysmonconfig.xml"
 
-:end
-```
+    :end
 
-* `-i` — установить службу/драйвер вместе с конфигом; `-c` — обновить только конфигурацию уже установленной службы;
-* `-accepteula` обязателен для тихого запуска (иначе Sysmon ждёт подтверждения лицензии).
+* `-i` — установить службу и драйвер с указанной конфигурацией;
+* `-c` — применить обновлённый XML-конфиг к уже работающей службе;
+* `-accepteula` — обязательный флаг для неинтерактивного запуска (без него установка зависнет в ожидании принятия лицензионного соглашения).
 
-### 3.4. Политика `C_Workstations_Deploy_Sysmon`
+### 3.4. Политика `C_Tier2_Workstations_Deploy_Sysmon`
+1. Открыть `gpmc.msc` → `Company_OU → Tier 2 → Workstations` → ПКМ → **Create a GPO in this domain, and Link it here…** → задать имя `C_Tier2_Workstations_Deploy_Sysmon`.
+2. Нажать ПКМ по политике → **Edit…** → `Computer Configuration → Policies → Windows Settings → Scripts (Startup/Shutdown) → Startup` → **Add…** → указать строго сетевой UNC-путь:
 
-1. `gpmc.msc` → OU `Company_UO` → `Computers` → **`Workstations`** → правый клик → *Create a GPO in this domain, and Link it here...* → имя `C_Workstations_Deploy_Sysmon`.
-2. Правый клик по политике → **Edit...** → `Computer Configuration` → `Policies` → `Windows Settings` → **`Scripts (Startup/Shutdown)`** → **Startup** → **Add...** → **Browse...** → указать **строго UNC-путь**:
-   ```text
-   \\corp.local\SYSVOL\corp.local\scripts\deploy_sysmon.bat
-   ```
-3. `Computer Configuration` → `Policies` → `Administrative Templates` → `System` → `Logon` → **Always wait for the network at computer startup and logon** = `Enabled`.
+       \\corp.local\SYSVOL\corp.local\scripts\deploy_sysmon.bat
 
-> [!TIP] Почему «Always wait for the network»
-> Startup-скрипт запускается от `SYSTEM` и тянет файлы по UNC с контроллера. Если сеть к моменту старта скрипта ещё не поднялась, `\\corp.local\...` не откроется и скрипт молча отработает впустую. Флаг заставляет машину дождаться готовности сети до запуска startup-скриптов.
+3. Включить ожидание сети при загрузке ОС:
+   `Computer Configuration → Policies → Administrative Templates → System → Logon → Always wait for the network at computer startup and logon` = **Enabled**.
 
-### 3.5. Проверка
+> [!TIP]
+> **Почему важен параметр «Always wait for the network»:** startup-скрипт запускается от имени `SYSTEM` в момент старта Windows и забирает файлы по сети с контроллера домена. Если сетевой стек к этому моменту ещё не инициализирован, путь `\\corp.local\...` окажется недоступен и скрипт завершится без установки. Данная политика заставляет ОС дождаться готовности сети перед запуском сценариев.
 
-```powershell
-Get-Service Sysmon64                                              # Running
-Get-WinEvent -LogName "Microsoft-Windows-Sysmon/Operational" -MaxEvents 5
-Get-WinEvent -LogName "Microsoft-Windows-Sysmon/Operational" |
-  Where-Object Id -eq 16 | Select-Object -First 1 TimeCreated, Message   # какая конфигурация загружена
-```
+### 3.5. Проверка на клиенте
+
+    Get-Service Sysmon64                                              # Статус: Running
+    Get-WinEvent -LogName "Microsoft-Windows-Sysmon/Operational" -MaxEvents 5
+    Get-WinEvent -LogName "Microsoft-Windows-Sysmon/Operational" |
+      Where-Object Id -eq 16 | Select-Object -First 1 TimeCreated, Message   # Проверка версии загруженного конфига
 
 ---
 
 ## 4. Развёртывание Wazuh Agent
 
-### 4.1. Версия
+### 4.1. Выбор версии
+Версия агента должна быть **равна или ниже** версии Wazuh Manager. Узнать актуальную версию менеджера на сервере `SIEM01`:
 
-Версия агента должна быть **равна или ниже** версии менеджера. Узнать версию менеджера на `SIEM01`:
+    sudo /var/ossec/bin/wazuh-control info
 
-```bash
-sudo /var/ossec/bin/wazuh-control info
-```
+### 4.2. Загрузка дистрибутива (на `DC01`)
 
-### 4.2. Дистрибутив
+    Invoke-WebRequest `
+      -Uri "https://packages.wazuh.com/4.x/windows/wazuh-agent-4.14.10-1.msi" `
+      -OutFile "C:\Windows\SYSVOL\sysvol\corp.local\scripts\wazuh-agent.msi"
 
-```powershell
-Invoke-WebRequest `
-  -Uri "https://packages.wazuh.com/4.x/windows/wazuh-agent-4.14.10-1.msi" `
-  -OutFile "C:\Windows\SYSVOL\sysvol\corp.local\scripts\wazuh-agent.msi"
-```
-
-Подставь ту версию, что выдал `wazuh-control info` (пример — `4.14.10`).
+*(Укажите версию, соответствующую выводу `wazuh-control info` на вашем сервере — в данном примере `4.14.10`).*
 
 ### 4.3. Скрипт `install_wazuh.bat`
 
-```bat
-@echo off
-:: Если конфиг агента уже на месте — не переустанавливаем при каждой загрузке
-if exist "C:\Program Files (x86)\ossec-agent\ossec.conf" goto end
+    @echo off
+    :: Если исполняемый файл агента уже установлен — пропускаем повторную установку
+    if exist "C:\Program Files (x86)\ossec-agent\wazuh-agent.exe" goto end
 
-:: Тихая установка: сразу прописываем адрес менеджера и сервер авторегистрации
-msiexec.exe /i "\\corp.local\SYSVOL\corp.local\scripts\wazuh-agent.msi" /q WAZUH_MANAGER="192.168.2.210" WAZUH_REGISTRATION_SERVER="192.168.2.210"
+    :: Тихая установка MSI с передачей адреса менеджера и сервера регистрации
+    msiexec.exe /i "\\corp.local\SYSVOL\corp.local\scripts\wazuh-agent.msi" /q WAZUH_MANAGER="192.168.2.210" WAZUH_REGISTRATION_SERVER="192.168.2.210"
 
-:: Запуск службы агента
-net start Wazuh
+    :: Запуск службы агента
+    net start WazuhSvc
 
-:end
-```
+    :end
 
-Параметры MSI передаются как свойства установщика (`WAZUH_MANAGER`, `WAZUH_REGISTRATION_SERVER`) — поэтому агент при первой же установке знает, куда идти; дополнительная правка `ossec.conf` руками не требуется.
+Параметры `WAZUH_MANAGER` и `WAZUH_REGISTRATION_SERVER` передаются напрямую как свойства MSI-установщика — агент автоматически прописывает их в `ossec.conf` и регистрируется на менеджере при первом старте без ручного редактирования файлов.
 
-### 4.4. Политика `C_Workstations_Deploy_Wazuh`
+### 4.4. Политика `C_Tier2_Workstations_Deploy_Wazuh`
+Настраивается аналогично § 3.4: создаётся GPO `C_Tier2_Workstations_Deploy_Wazuh`, привязывается к `Tier 2\Workstations`, в **Startup** добавляется путь:
 
-Делается симметрично §3.4: Startup → `\\corp.local\SYSVOL\corp.local\scripts\install_wazuh.bat`.
+    \\corp.local\SYSVOL\corp.local\scripts\install_wazuh.bat
 
-> [!TIP] Оптимизация: отключить User-часть политики
-> В политике → вкладка **Details** → `GPO Status` = **User configuration settings disabled**. Политика чисто компьютерная; отключение User-части ускоряет обработку GPO на клиентах.
+> [!TIP]
+> **Оптимизация обработки GPO:** откройте вкладку **Details** в свойствах обеих политик деплоя и установите **GPO Status** = `User configuration settings disabled`. Политики содержат только параметры компьютера; отключение пользовательской секции ускоряет применение GPO при входе сотрудников.
 
-### 4.5. Проверка
+### 4.5. Проверка работы агента
+**На клиенте (`CLIENT01`):**
 
-На клиенте:
+    Get-Service WazuhSvc                                               # Статус: Running
+    Get-Content "C:\Program Files (x86)\ossec-agent\ossec.conf" | Select-String "address"
+    Get-Content "C:\Program Files (x86)\ossec-agent\ossec.log" -Tail 30  # Проверка подключения к 192.168.2.210
 
-```powershell
-Get-Service Wazuh                                                  # Running
-Get-Content "C:\Program Files (x86)\ossec-agent\ossec.conf" | Select-String "manager"
-Get-Content "C:\Program Files (x86)\ossec-agent\ossec.log" -Tail 30  # видно коннект к 192.168.2.210
-```
+**На менеджере (`SIEM01`):**
 
-На менеджере:
+    sudo /var/ossec/bin/agent_control -l       # Список зарегистрированных агентов и их статус
 
-```bash
-sudo /var/ossec/bin/agent_control -l       # список агентов и их статус
-```
-
-В **Wazuh Dashboard** (`https://wazuh.corp.local`) → раздел **Agents**: машина должна появиться со статусом **Active**.
+В веб-интерфейсе **Wazuh Dashboard** (`https://wazuh.corp.local`) → раздел **Agents** рабочая станция должна отображаться со статусом **Active**.
 
 ---
 
-## 5. Централизованный сбор логов (agent.conf)
+## 5. Централизованный сбор логов (`agent.conf`)
 
-Чтобы не править `ossec.conf` на каждой машине, канал сбора задаётся на менеджере в **centralized configuration** — `agent.conf` группы. Для группы `default`:
+Чтобы не изменять локальный `ossec.conf` на каждом хосте, перечень собираемых журналов задаётся централизованно на менеджере в конфигурации группы (`default`):
 
-`/var/ossec/etc/shared/default/agent.conf`
+**Файл на `SIEM01`:** `/var/ossec/etc/shared/default/agent.conf`
 
-```xml
-<agent_config>
-  <!-- Журнал Sysmon -->
-  <localfile>
-    <location>Microsoft-Windows-Sysmon/Operational</location>
-    <log_format>eventchannel</log_format>
-  </localfile>
+    <agent_config>
+      <!-- Журнал Sysmon -->
+      <localfile>
+        <location>Microsoft-Windows-Sysmon/Operational</location>
+        <log_format>eventchannel</log_format>
+      </localfile>
 
-  <!-- Журнал безопасности Windows (входы, управление учётками, изменения в реестре) -->
-  <localfile>
-    <location>Security</location>
-    <log_format>eventchannel</log_format>
-  </localfile>
-</agent_config>
-```
+      <!-- Журнал безопасности Windows (входы, управление учётками, изменения в реестре) -->
+      <localfile>
+        <location>Security</location>
+        <log_format>eventchannel</log_format>
+      </localfile>
+    </agent_config>
 
-Менеджер раздаёт этот файл агентам при очередном сеансе связи; на клиенте он оказывается в `C:\Program Files (x86)\ossec-agent\shared\agent.conf`. Форсировать применение можно рестартом службы агента:
+Менеджер автоматически доставляет этот файл всем агентам группы; на клиенте он сохраняется в `C:\Program Files (x86)\ossec-agent\shared\agent.conf`. Чтобы применить изменения без ожидания таймера синхронизации, можно перезапустить службу агента:
 
-```powershell
-Restart-Service Wazuh
-```
+    Restart-Service WazuhSvc
 
-В Dashboard → **Threat Hunting** удобно фильтровать поток по `rule.groups: sysmon`.
+В интерфейсе **Wazuh Dashboard → Threat Hunting** поток событий Sysmon удобно фильтровать по запросу `rule.groups: sysmon`.
 
 ---
 
 ## 6. Порядок применения и диагностика
 
-> [!WARNING] Startup-скрипты срабатывают только при загрузке
-> `gpupdate /force` обновляет политики, но **не** запускает startup-скрипты — они исполняются лишь в момент старта ОС. Полный цикл: `gpupdate /force` → **перезагрузка**.
+> [!WARNING]
+> **Startup-скрипты срабатывают только при загрузке ОС:** команда `gpupdate /force` обновляет кэш политик на клиенте, но **не запускает** сценарии автозагрузки — они исполняются исключительно в момент старта системы. Полный цикл применения: `gpupdate /force` → перезагрузка ВМ.
 
-Чек-лист диагностики, если агент не появился:
+**Чек-лист диагностики, если агент не появился в SIEM:**
 
-1. `gpresult /h C:\gpo-report.html` — попала ли политика `C_Workstations_Deploy_*` в применённые.
-2. Событие `EID16` (Sysmon) / `ossec.log` (агент) — что реально произошло на клиенте.
-3. Доступность `\\corp.local\SYSVOL\...` с клиента под `SYSTEM` при загрузке (сеть/DNS/время).
-4. Только после этого — смотреть правила на стороне менеджера.
+1. Выполнить `gpresult /h C:\gpo-report.html` и убедиться, что политики `C_Tier2_Workstations_Deploy_*` попали в список применённых (*Applied GPOs*).
+2. Проверить журнал **Event ID 16** (для Sysmon) или `C:\Program Files (x86)\ossec-agent\ossec.log` (для агента Wazuh).
+3. Проверить сетевую доступность `\\corp.local\SYSVOL\...`, разрешение DNS-имени `corp.local` и синхронизацию времени между `CLIENT01`, `DC01` и `SIEM01`.
+4. Только после подтверждения доставки событий на `SIEM01` переходить к проверке правил декодирования и корреляции в Wazuh.
 
 ---
 
 ## 7. Ключевые выводы
 
-* Startup-скрипты GPO + SYSVOL = установка парка за минуты от имени `SYSTEM`, до входа пользователя. Ручная установка на «100 машин» — дни работы; в корпоративной среде так не делают.
-* SYSVOL — это точка доставки, а не хранилище секретов: всё в нём читаемо всем доменом.
-* Скрипты из SYSVOL исполняются с локальными админ-правами — относиться к ними нужно как к коду, а не как к «текстовому файлу с командой».
+* **Startup-скрипты GPO + SYSVOL** позволяют развернуть агенты мониторинга на весь парк машин за считанные минуты от имени `SYSTEM` ещё до входа пользователей. Ручная установка на десятки и сотни хостов в корпоративной среде не применяется.
+* **`SYSVOL` — это точка доставки, а не хранилище секретов:** всё содержимое каталога доступно на чтение любому аутентифицированному пользователю или компьютеру домена.
+* **Скрипты из `SYSVOL` исполняются с правами локального администратора (`SYSTEM`):** права на запись в папку `scripts` должны быть строго ограничены администраторами соответствующего уровня, а сами сценарии должны проходить ревью как полноценный код.
+
+---
+
+## Связанные документы
+* [`01-ad-ds-dns.md`](01-ad-ds-dns.md) — AD DS, DNS, структура OU и базовые GPO
+* [`02-ad-tiering-hardening.md`](02-ad-tiering-hardening.md) — Tiering Model, делегирование прав, PSO и харденинг
+* [`03-pki-adcs-wac-backup.md`](03-pki-adcs-wac-backup.md) — PKI (AD CS), Windows Admin Center и резервное копирование
+* [`05-ubuntu-hardening.md`](05-ubuntu-hardening.md) — харденинг Ubuntu-хостов (`SIEM01`)
