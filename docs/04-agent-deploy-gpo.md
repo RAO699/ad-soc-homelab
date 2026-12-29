@@ -1,4 +1,4 @@
-# Centralized Deployment of Sysmon and Wazuh Agent via GPO
+# Централизованное развёртывание Sysmon и Wazuh Agent через GPO
 
 > [!NOTE]
 > **Что делаем и зачем:** мониторинг бесполезен там, где агента нет. Ставить Sysmon и Wazuh Agent руками на каждую машину — путь в никуда: одна переустановка ОС, и половина парка становится «слепой». Поэтому оба агента разворачиваются централизованно через групповые политики, а дистрибутивы хранятся в системной папке домена `SYSVOL` — без создания дополнительных SMB-шар.
@@ -11,7 +11,7 @@
 | **Sysmon** | `SYSVOL\...\scripts` | Startup-скрипт политики `C_Tier2_Workstations_Deploy_Sysmon` |
 | **Wazuh Agent** | `SYSVOL\...\scripts` | Startup-скрипт политики `C_Tier2_Workstations_Deploy_Wazuh` |
 
-> Startup-скрипты уровня компьютера исполняются на этапе загрузки ОС **до входа пользователя** и от имени `NT AUTHORITY\SYSTEM` (имеет права локального администратора) — значит, установка срабатывает даже на машинах, куда ещё ни разу не входил пользователь.
+> Startup-скрипты уровня компьютера исполняются на этапе загрузки ОС **до входа пользователя** и от имени `NT AUTHORITY\SYSTEM` (имеет права локального администратора) — значит, установка срабатывает даже на машинах, куда ещё ни разу не входил пользователь. Аналогичные политики деплоя применяются к подразделениям `Tier1\Servers` и контроллерам домена (**Tier 0**) для сквозного мониторинга всей инфраструктуры.
 
 ---
 
@@ -33,9 +33,10 @@
 1. `Computer Configuration → Policies → Windows Settings → Security Settings → Local Policies → Security Options → Audit: Force audit policy subcategory settings (Windows Vista or later) to override audit policy category settings` = **Enabled**.
 2. `Computer Configuration → Policies → Windows Settings → Security Settings → Advanced Audit Policy Configuration → Logon/Logoff → Audit Logon` = **Success, Failure**.
 3. `Computer Configuration → Policies → Administrative Templates → System → Audit Process Creation → Include command line in process creation events` = **Enabled**.
+4. *(Рекомендуется)* `Computer Configuration → Policies → Administrative Templates → Windows Components → Windows PowerShell → Turn on PowerShell Script Block Logging` = **Enabled** *(запись тела выполняемых PowerShell-скриптов в журнал, Event ID 4104)*.
 
 > [!IMPORTANT]
-> **Зачем командная строка:** без *command line* в событиях создания процесса (`Event ID 4688`) не видно, с какими аргументами был запущен бинарник. Это критично для детекта PowerShell-атак, Kerberoasting и lateral movement — аргументы командной строки становятся главным источником контекста в SIEM.
+> **Зачем командная строка и логирование PowerShell:** без *command line* в событиях создания процесса (`Event ID 4688`) и `Event ID 4104` не видно, какие именно команды или обфусцированные скрипты запускались на узле. Это критично для детекта PowerShell-атак, Kerberoasting и lateral movement.
 
 ---
 
@@ -55,7 +56,7 @@
     \\corp.local\SYSVOL\corp.local\scripts\
 
 > [!WARNING]
-> **Что можно и нельзя класть в SYSVOL:** папка `SYSVOL` реплицируется между контроллерами домена через DFS-R и доступна на чтение всем машинам и пользователям домена (группа `Authenticated Users`). Это штатный механизм для распространения бинарников и конфигов, но **туда категорически нельзя помещать секреты**: API-ключи, пароли, приватные ключи и `.pfx`-файлы. Всё, что попало в `SYSVOL`, считается публичным внутри домена.
+> **Что можно и нельзя класть в SYSVOL:** папка `SYSVOL` реплицируется между контроллерами домена через DFS-R и доступна на чтение всем машинам и пользователям домена (группа `Authenticated Users`). Это штатный механизм для распространения бинарников и конфигов, но **туда категорически нельзя помещать секреты**: API-ключи, пароли регистрации (`WAZUH_REGISTRATION_PASSWORD`), приватные ключи и `.pfx`-файлы. Всё, что попало в `SYSVOL`, считается публичным внутри домена.
 
 ---
 
@@ -98,7 +99,7 @@
 * `-accepteula` — обязательный флаг для неинтерактивного запуска (без него установка зависнет в ожидании принятия лицензионного соглашения).
 
 ### 3.4. Политика `C_Tier2_Workstations_Deploy_Sysmon`
-1. Открыть `gpmc.msc` → `Company_OU → Tier 2 → Workstations` → ПКМ → **Create a GPO in this domain, and Link it here…** → задать имя `C_Tier2_Workstations_Deploy_Sysmon`.
+1. Открыть `gpmc.msc` → `Company_OU → Tier2 → Workstations` → ПКМ → **Create a GPO in this domain, and Link it here…** → задать имя `C_Tier2_Workstations_Deploy_Sysmon`.
 2. Нажать ПКМ по политике → **Edit…** → `Computer Configuration → Policies → Windows Settings → Scripts (Startup/Shutdown) → Startup` → **Add…** → указать строго сетевой UNC-путь:
 
        \\corp.local\SYSVOL\corp.local\scripts\deploy_sysmon.bat
@@ -139,18 +140,18 @@
     :: Если исполняемый файл агента уже установлен — пропускаем повторную установку
     if exist "C:\Program Files (x86)\ossec-agent\wazuh-agent.exe" goto end
 
-    :: Тихая установка MSI с передачей адреса менеджера и сервера регистрации
-    msiexec.exe /i "\\corp.local\SYSVOL\corp.local\scripts\wazuh-agent.msi" /q WAZUH_MANAGER="192.168.2.210" WAZUH_REGISTRATION_SERVER="192.168.2.210"
+    :: Тихая установка MSI без принудительной перезагрузки с передачей адреса менеджера
+    msiexec.exe /i "\\corp.local\SYSVOL\corp.local\scripts\wazuh-agent.msi" /q /norestart WAZUH_MANAGER="192.168.2.210" WAZUH_REGISTRATION_SERVER="192.168.2.210"
 
     :: Запуск службы агента
     net start WazuhSvc
 
     :end
 
-Параметры `WAZUH_MANAGER` и `WAZUH_REGISTRATION_SERVER` передаются напрямую как свойства MSI-установщика — агент автоматически прописывает их в `ossec.conf` и регистрируется на менеджере при первом старте без ручного редактирования файлов.
+Параметры `WAZUH_MANAGER` и `WAZUH_REGISTRATION_SERVER` передаются напрямую как свойства MSI-установщика — агент автоматически прописывает их в `ossec.conf` и регистрируется на менеджере (`wazuh-authd`, в изолированном стенде работает без пароля) при первом старте без ручного редактирования файлов.
 
 ### 4.4. Политика `C_Tier2_Workstations_Deploy_Wazuh`
-Настраивается аналогично § 3.4: создаётся GPO `C_Tier2_Workstations_Deploy_Wazuh`, привязывается к `Tier 2\Workstations`, в **Startup** добавляется путь:
+Настраивается аналогично § 3.4: создаётся GPO `C_Tier2_Workstations_Deploy_Wazuh`, привязывается к `Tier2\Workstations`, в **Startup** добавляется путь:
 
     \\corp.local\SYSVOL\corp.local\scripts\install_wazuh.bat
 
@@ -168,7 +169,7 @@
 
     sudo /var/ossec/bin/agent_control -l       # Список зарегистрированных агентов и их статус
 
-В веб-интерфейсе **Wazuh Dashboard** (`https://wazuh.corp.local`) → раздел **Agents** рабочая станция должна отображаться со статусом **Active**.
+В веб-интерфейсе **Wazuh Dashboard** (`https://corp.local`) → раздел **Agents** рабочая станция должна отображаться со статусом **Active**.
 
 ---
 
@@ -227,3 +228,5 @@
 * [`02-ad-tiering-hardening.md`](02-ad-tiering-hardening.md) — Tiering Model, делегирование прав, PSO и харденинг
 * [`03-pki-adcs-wac-backup.md`](03-pki-adcs-wac-backup.md) — PKI (AD CS), Windows Admin Center и резервное копирование
 * [`05-ubuntu-hardening.md`](05-ubuntu-hardening.md) — харденинг Ubuntu-хостов (`SIEM01`)
+
+
