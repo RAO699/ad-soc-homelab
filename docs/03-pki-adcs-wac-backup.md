@@ -19,11 +19,14 @@
 ## 1. Windows Admin Center (WAC)
 
 ### Установка и вход
-* Установлен дистрибутив **Windows Admin Center** (порт `6516`; при установке сгенерирован самоподписанный TLS-сертификат на 60 дней).
+* Установлен дистрибутив **Windows Admin Center** (порт `6516`; при установке сгенерирован самоподписанный TLS-сертификат на 60 дней, после истечения срока его можно перевыпустить или заменить на доверенный от внутреннего AD CS).
 * Адрес панели: `https://localhost:6516` (при установке на хостовом ПК) или `https://192.168.2.200:6516` (при установке на сервере).
 * Учётные данные для входа:
   * при установке на хост вне домена — локальный администратор ПК (`.\Имя_Пользователя`);
   * внутрь панели добавлен сервер `192.168.2.200` с правами администратора домена (`CORP\da.admin`).
+
+> [!WARNING]
+> **Архитектурный компромисс стенда (Tiering Model):** в промышленной среде WAC не устанавливается непосредственно на контроллер домена (увеличивает поверхность атаки **Tier 0**) и не используется с учётной записью `da.admin` с хостового ПК (**Tier 2**). В продакшене WAC размещается на выделенном шлюзе управления (*Management Server*), а для серверов уровня Tier 1 используется учётная запись `srv.admin`.
 
 ### Веб-RDP (графический рабочий стол в браузере)
 1. В левом меню WAC открыть **Remote Desktop**.
@@ -37,36 +40,40 @@
 
 Корзина Active Directory включена ранее (см. [`02-ad-tiering-hardening.md`](02-ad-tiering-hardening.md)). Здесь — практическая семантика восстановления:
 
-* При удалении объект скрывается из обычных представлений и перемещается в контейнер `Deleted Objects` на срок жизни надгробия (*tombstone lifetime*, по умолчанию **180 дней**).
-* Восстановление: `dsac.exe` → `corp (local)` → `Deleted Objects` → ПКМ по объекту → **Restore** (объект возвращается с исходным **SID**, атрибутами и членством в группах).
+* При удалении объект скрывается из обычных представлений и перемещается в контейнер `Deleted Objects` на срок жизни надгробия (*msDS-DeletedObjectLifetime*, по умолчанию **180 дней**).
+* **Восстановление через GUI:** `dsac.exe` → `corp (local)` → `Deleted Objects` → ПКМ по объекту → **Restore** (объект возвращается с исходным **SID**, атрибутами и членством в группах).
+* **Восстановление через PowerShell:**
+
+      Get-ADObject -Filter 'isDeleted -eq $true -and Name -like "*staff*"' -IncludeDeletedObjects | Restore-ADObject
 
 ---
 
 ## 3. Резервное копирование контроллера домена
 
-### Способ 1. «Горячая» копия базы AD через `ntdsutil` (IFM)
-Файл `C:\Windows\NTDS\ntds.dit` постоянно заблокирован службой домена, поэтому копирование проводником не подходит. Для консистентного снимка используется механизм **IFM** (*Install From Media*):
+### Способ 1. «Горячая» копия базы AD и SYSVOL через `ntdsutil` (IFM)
+Файл `C:\Windows\NTDS\ntds.dit` постоянно заблокирован службой домена, поэтому копирование проводником не подходит. Для консистентного снимка используется механизм **IFM** (*Install From Media*) с флагом `sysvol`, чтобы вместе с базой сохранить групповые политики и скрипты:
 
-    ntdsutil "activate instance ntds" ifm "create full C:\AD_Backup" quit quit
+    mkdir C:\AD_Backup -Force
+    ntdsutil "activate instance ntds" ifm "create sysvol full C:\AD_Backup" quit quit
 
-* **Результат:** в `C:\AD_Backup\Active Directory` появляется дефрагментированная копия `ntds.dit`, а в `registry` — ветки `SYSTEM` и `SECURITY`. Папку можно безопасно перенести на внешний носитель или сетевое хранилище.
+* **Результат:** в `C:\AD_Backup\Active Directory` появляется дефрагментированная копия `ntds.dit`, в `registry` — ветки `SYSTEM` и `SECURITY`, а в `SYSVOL` — дерево групповых политик и сценариев. Папку можно безопасно перенести на внешний носитель или сетевое хранилище.
 * **Просмотр копии без остановки домена (`DSAMain`):**
 
-    dsamain -dbpath "C:\AD_Backup\Active Directory\ntds.dit" -ldapport 50000
+      dsamain -dbpath "C:\AD_Backup\Active Directory\ntds.dit" -ldapport 50000
 
   Подключение: `dsa.msc` → **Change Domain Controller** → `localhost:50000`.
 
 ### Способ 2. System State (полное аварийное восстановление)
 1. Установить компонент: **Server Manager** → **Add Roles and Features** → **Features** → **Windows Server Backup**.
-2. Создать бэкап на отдельный диск или сетевую папку:
+2. Создать бэкап на отдельный локальный диск (не системный) или сетевой путь:
 
-    wbadmin start systemstatebackup -backuptarget:E: -quiet
+       wbadmin start systemstatebackup -backuptarget:E: -quiet
 
 3. Восстановление: загрузиться в **DSRM** (*Directory Services Repair Mode*) под локальной учёткой `.\Administrator` с паролем DSRM → **Windows Server Backup** → **Recover…** → **System state**.
 
 | Способ | Что копирует | Для чего |
 | :--- | :--- | :--- |
-| `ntdsutil` (IFM) | База AD + реестр (`SYSTEM`, `SECURITY`) | Быстрый точечный бэкап / аудит или выгрузка базы через `DSAMain` |
+| `ntdsutil` (IFM `sysvol full`) | База AD + реестр (`SYSTEM`, `SECURITY`) + `SYSVOL` | Быстрый точечный бэкап / аудит или выгрузка базы через `DSAMain` |
 | `wbadmin` (System State) | AD, `SYSVOL`, реестр, загрузочные файлы | Полное аварийное восстановление контроллера домена |
 
 > [!CAUTION]
@@ -77,7 +84,7 @@
 ## 4. Развёртывание центра сертификации (AD CS)
 
 1. **Server Manager** → **Add Roles and Features** → **Active Directory Certificate Services**.
-2. В **Role Services** отметить **Certification Authority** и **Certification Authority Web Enrollment** (установится IIS).
+2. В **Role Services** отметить **Certification Authority** и **Certification Authority Web Enrollment** *(установится роль веб-сервера IIS; в продакшене Web Enrollment на DC отключают или выносят на отдельный сервер, чтобы не расширять поверхность атаки Tier 0)*.
 3. Запустить мастер **Configure Active Directory Certificate Services**:
    * **Setup Type:** `Enterprise CA`;
    * **CA Type:** `Root CA`;
@@ -152,11 +159,12 @@
 
     sudo systemctl restart wazuh-dashboard
 
-**Проверка:** с клиента `CLIENT01` открыть `https://wazuh.corp.local` — дашборд должен открыться без предупреждений о недоверенном сертификате.
+**Проверка:** с клиента `CLIENT01` открыть `https://corp.local` — дашборд должен открыться без предупреждений о недоверенном сертификате.
 
 ---
 
 ## 6. Связанные документы
-* [`01-ad-ds-dns.md`](01-ad-ds-dns.md) — AD DS, DNS, структура OU
-* [`02-ad-tiering-hardening.md`](02-ad-tiering-hardening.md) — Tiering, PSO, харденинг
+* [`01-ad-ds-dns.md`](01-ad-ds-dns.md) — AD DS, DNS, структура OU и базовые GPO
+* [`02-ad-tiering-hardening.md`](02-ad-tiering-hardening.md) — Tiering Model, делегирование прав, PSO и харденинг
+* [`04-agent-deploy-gpo.md`](04-agent-deploy-gpo.md) — развёртывание Sysmon и агента Wazuh через GPO
 * [`05-ubuntu-hardening.md`](05-ubuntu-hardening.md) — харденинг Ubuntu-хостов (`SIEM01`)
