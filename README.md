@@ -86,17 +86,17 @@ flowchart LR
 
 ```
 .
-[G README.md
-[G LICENSE
-[G SECURITY.md
-[G .env.example
-[G .github/workflows/        # CI: линт правил и поиск секретов
-[G docs/                     # документация по компонентам стенда
-[G detections/wazuh/rules/   # кастомные правила Wazuh (XML)
-[G integrations/virustotal/  # интеграция обогащения IoC
-[G soar/shuffle/             # плейбуки Shuffle
-[G hardening/                # скрипты харденинга
-[G gpo/                      # групповая политика / развёртывание агентов
+├── README.md
+├── LICENSE
+├── SECURITY.md
+├── .env.example
+├── .github/workflows/        # CI: линт правил и поиск секретов
+├── docs/                     # документация по компонентам стенда
+├── detections/wazuh/rules/   # кастомные правила Wazuh (XML)
+├── integrations/virustotal/  # интеграция обогащения IoC
+├── soar/shuffle/             # плейбуки Shuffle
+├── hardening/                # скрипты харденинга
+└── gpo/                      # групповая политика / развёртывание агентов
  screenshots/              # скриншоты дашбордов и алертов
 ```
 
